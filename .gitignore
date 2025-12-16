@@ -1,0 +1,12 @@
+.Rproj.user
+.Rhistory
+.RData
+.httr-oauth
+.DS_Store
+.quarto
+data/raw/estban/
+data/raw/grouped/
+data/raw/originals/
+data/processed/
+data/grouped/
+backup/
