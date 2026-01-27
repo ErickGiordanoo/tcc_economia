@@ -2,6 +2,7 @@
 # SCRIPT 05: MODELAGEM ECONOMÉTRICA (EFEITOS FIXOS) - VERSÃO CORRIGIDA
 # Objetivo: Estimar o modelo DiD com Efeitos Fixos.
 # Correção: Tratamento automático para HHI Fixo vazio.
+# Editado via Claude Code em 2026-01-27
 # ==============================================================================
 
 # --- 1. CARREGAR PACOTES ------------------------------------------------------
