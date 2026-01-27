@@ -40,7 +40,7 @@ pacotes <- c(
   "gtExtras"      # Temas extras para o gt
 )
 
-# --- 3. CARREGAR/INSTALAR PACOTES ---------------------------------------------
+  # --- 3. CARREGAR/INSTALAR PACOTES ---------------------------------------------
 message("--- Verificando e instalando pacotes necessários... ---")
 pacman::p_load(char = pacotes)
 message("--- Todos os pacotes foram carregados com sucesso! ---")
@@ -74,3 +74,4 @@ message(" SETUP CONCLUÍDO! SEU AMBIENTE ESTÁ PRONTO.")
 message(" Próximo passo: Coloque os dados brutos nas pastas 'data/raw' e")
 message(" execute os scripts na ordem (01 -> 02 -> 03...).")
 message("==================================================================")
+

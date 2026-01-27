@@ -1,10 +1,14 @@
 # ==============================================================================
-# SCRIPT 03: CÁLCULO DOS BETAS (METODOLOGIA SARKISYAN)
-# Objetivo: Estimar a sensibilidade dos depósitos (Beta) em relação à Selic.
-# Metodologia:
-#   1. Agregação: Soma dos depósitos de todas as agências (Nível Banco).
-#   2. Janela: 10 meses (Rolling Window).
-#   3. Modelo: Semi-elasticidade (Delta Log Dep ~ Delta Nível Selic).
+# SCRIPT 03: CÁLCULO DOS BETAS - RÉPLICA FIEL DE SARKISYAN (2025)
+# VERSÃO: SEM WINSORIZAÇÃO (DADOS BRUTOS)
+# ==============================================================================
+# METODOLOGIA EXATA (página 45 do paper):
+# "I compute sensitivities of deposits to changes to central bank policy rates, 
+#  Selic, in a ten-month rolling window CONTROLLING FOR BANK ASSETS AND MACRO 
+#  VARIABLES."
+#
+# Especificação do Estágio 1:
+#   Δ log(Dep)ᵢτ = βᵢₜ × ΔSelicτ + γ₁×log(Ativos)ᵢτ + γ₂×ΔMacroτ + εᵢτ
 # ==============================================================================
 
 if (!require("pacman")) install.packages("pacman")
@@ -15,94 +19,155 @@ caminho_estban_hhi <- here("data", "processed", "ESTBAN_HHI.rds")
 caminho_macro      <- here("data", "raw", "grouped", "BASE_MACRO.xlsx") 
 caminho_saida      <- here("data", "processed")
 
-TAMANHO_JANELA <- 10
+TAMANHO_JANELA <- 10  # Sarkisyan usa 10 meses
 
 # --- 2. CARREGAMENTO E LIMPEZA ------------------------------------------------
+print("=== SCRIPT 03: Cálculo dos Betas (Réplica Fiel Sarkisyan) ===")
 print("--- 1. Carregando dados... ---")
+
+if (!file.exists(caminho_estban_hhi)) stop("ESTBAN_HHI.rds não encontrado.")
 base_estban <- readRDS(caminho_estban_hhi)
 raw_macro   <- read_excel(caminho_macro)
 
 # Função de limpeza de data
 limpar_data <- function(x) { str_sub(str_remove_all(as.character(x), "[^0-9]"), 1, 6) }
 
-# Macroeconomia (Selic)
+# ==============================================================================
+# PREPARAR BASE MACRO COM TODAS AS VARIÁVEIS
+# ==============================================================================
 base_macro <- raw_macro %>%
   mutate(DATA_BASE = limpar_data(DATA_BASE)) %>%
   group_by(DATA_BASE) %>%
-  summarise(selic = mean(as.numeric(selic), na.rm=TRUE)) %>%
+  summarise(
+    selic  = mean(as.numeric(selic), na.rm = TRUE),
+    IPCA   = mean(as.numeric(IPCA), na.rm = TRUE),
+    PNADC  = mean(as.numeric(PNADC), na.rm = TRUE),
+    CAMBIO = mean(as.numeric(CAMBIO), na.rm = TRUE),
+    .groups = 'drop'
+  ) %>%
   arrange(DATA_BASE) %>%
-  fill(selic, .direction = "down") # Garante continuidade
+  fill(selic, IPCA, PNADC, CAMBIO, .direction = "down")
 
-# --- 3. AGREGAÇÃO POR BANCO (CRUCIAL) -----------------------------------------
-print("--- 2. Agregando por Banco (Soma Nacional)... ---")
+# --- 3. AGREGAÇÃO POR BANCO (Nível Nacional) ----------------------------------
+print("--- 2. Agregando depósitos e ativos por Banco (soma nacional)... ---")
 
-# Sarkisyan calcula o beta do BANCO, não da agência.
+# Sarkisyan agrega no nível banco-mês (soma de todas as agências)
 df_banco_mes <- base_estban %>%
   mutate(DATA_BASE = limpar_data(DATA_BASE)) %>%
   group_by(CNPJ, DATA_BASE) %>%
   summarise(
     # Soma de todas as agências do banco no país
     deposito_prazo_it = sum(deposito_prazo_itm, na.rm = TRUE),
+    ativos_it         = sum(ativos_itm, na.rm = TRUE),
     .groups = 'drop'
   )
 
-# Join com Macro e Deltas
+# --- 4. CALCULAR DELTAS E LOGS ------------------------------------------------
+print("--- 3. Calculando variações (deltas) e logs... ---")
+
 df_deltas <- df_banco_mes %>%
   inner_join(base_macro, by = "DATA_BASE") %>%
   group_by(CNPJ) %>%
   arrange(DATA_BASE) %>%
   mutate(
-    # Y: Log Growth (Sarkisyan Tabela 3: "Deposit Growth")
-    log_prazo       = log(deposito_prazo_it + 1),
+    # Log dos ativos (controle de tamanho - SARKISYAN)
+    log_ativos_it = log(pmax(ativos_it, 1)),
+    
+    # Y: Log Growth dos depósitos
+    log_prazo       = log(pmax(deposito_prazo_it, 1)),
     delta_log_prazo = log_prazo - lag(log_prazo, 1),
     
-    # X: Change in Selic (Level)
-    delta_selic     = selic - lag(selic, 1)
+    # X principal: Variação em nível da Selic
+    delta_selic = selic - lag(selic, 1),
+    
+    # Controles Macro em Deltas
+    delta_ipca   = IPCA - lag(IPCA, 1),
+    delta_pnadc  = PNADC - lag(PNADC, 1),
+    delta_cambio = CAMBIO - lag(CAMBIO, 1)
   ) %>%
   ungroup() %>%
   filter(!is.na(delta_log_prazo), !is.na(delta_selic))
 
-# --- 4. CÁLCULO DOS BETAS (JANELA MÓVEL) --------------------------------------
-print("--- 3. Rodando Regressões em Janela Móvel... ---")
+# --- 5. CÁLCULO DOS BETAS (JANELA MÓVEL COM CONTROLES) ------------------------
+print("--- 4. Calculando betas em janela móvel de 10 meses... ---")
 
-calcular_beta_sarkisyan <- function(df) {
+# Função de cálculo (Regressão Rolling)
+calcular_beta_sarkisyan_fiel <- function(df) {
   # Precisa de dados suficientes na janela
   if (nrow(df) < 8) return(NA_real_)
   
-  # Se Selic não mudou (Platô), a sensibilidade via taxa é tecnicamente zero.
-  # Retornar 0 preserva o banco na amostra durante períodos de estabilidade.
-  if (var(df$delta_selic, na.rm = TRUE) < 1e-8) return(0)
+  # Se Selic não variou (variância zero), retorna NA
+  if (var(df$delta_selic, na.rm = TRUE) < 1e-9) return(NA_real_)
   
-  # Regressão Univariada (Growth ~ Rate Change)
-  # Isso evita o problema de multicolinearidade em janelas curtas
   tryCatch({
-    mod <- lm(delta_log_prazo ~ delta_selic, data = df)
-    return(coef(mod)["delta_selic"])
-  }, error = function(e) return(NA_real_))
+    # Modelo COMPLETO: ΔDep ~ ΔSelic + log(Ativos) + ΔMacro
+    mod <- lm(delta_log_prazo ~ delta_selic + log_ativos_it + 
+                delta_ipca + delta_pnadc + delta_cambio, 
+              data = df)
+    
+    beta <- coef(mod)["delta_selic"]
+    
+    # Fallback 1: Se der erro, tenta apenas com controle de ativos
+    if (is.na(beta)) {
+      mod <- lm(delta_log_prazo ~ delta_selic + log_ativos_it, data = df)
+      beta <- coef(mod)["delta_selic"]
+    }
+    
+    # Fallback 2: Sem controles (último recurso)
+    if (is.na(beta)) {
+      mod <- lm(delta_log_prazo ~ delta_selic, data = df)
+      beta <- coef(mod)["delta_selic"]
+    }
+    
+    return(beta)
+    
+  }, error = function(e) {
+    return(NA_real_)
+  })
 }
 
+# Aplicar a função em janela móvel
 base_betas <- df_deltas %>%
   group_by(CNPJ) %>%
   arrange(DATA_BASE) %>%
   mutate(
     b_it_prazo = slide_dbl(
       .x = cur_data(), 
-      .f = calcular_beta_sarkisyan, 
+      .f = calcular_beta_sarkisyan_fiel, 
       .before = TAMANHO_JANELA - 1, 
       .complete = FALSE 
     )
   ) %>%
-  ungroup()
-
-# --- 5. RESULTADO -------------------------------------------------------------
-base_betas_final <- base_betas %>%
-  select(CNPJ, DATA_BASE, b_it_prazo) %>%
+  ungroup() %>%
   filter(!is.na(b_it_prazo))
 
-print(paste("Total de Betas (Banco-Mês) calculados:", nrow(base_betas_final)))
-print("Estatísticas Descritivas (Isso deve parecer com Flow Betas):")
+base_betas_final <- base_betas %>%
+  select(CNPJ, DATA_BASE, b_it_prazo)
+
+# --- 6. RESULTADO E DIAGNÓSTICO -----------------------------------------------
+
+print("")
+print("=== DIAGNÓSTICO DOS BETAS ===")
+print(paste("Total de Betas calculados:", nrow(base_betas_final)))
+print(paste("Bancos únicos:", n_distinct(base_betas_final$CNPJ)))
+print(paste("Períodos únicos:", n_distinct(base_betas_final$DATA_BASE)))
+print("")
+print("Estatísticas Descritivas dos Betas (BRUTOS):")
 print(summary(base_betas_final$b_it_prazo))
 
+# Percentis para visualização (apenas informativo)
+q01 <- quantile(base_betas_final$b_it_prazo, 0.01, na.rm = TRUE)
+q99 <- quantile(base_betas_final$b_it_prazo, 0.99, na.rm = TRUE)
+
+print("")
+print(paste("Percentil 1% (informativo):", round(q01, 4)))
+print(paste("Percentil 99% (informativo):", round(q99, 4)))
+print("NOTA: Valores abaixo de 1% ou acima de 99% foram MANTIDOS na base.")
+
 # Salvar
-saveRDS(base_betas_final, file.path(caminho_saida, "BASE_BETAS_FINAL.rds"))
-print("--- Script 03 Concluído ---")
+arquivo_final <- file.path(caminho_saida, "BASE_BETAS_FINAL.rds")
+saveRDS(base_betas_final, arquivo_final)
+
+print("")
+print(paste("Base salva em:", arquivo_final))
+print("=== Script 03 Concluído ===")
