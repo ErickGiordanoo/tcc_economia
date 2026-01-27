@@ -1,22 +1,19 @@
 # ==============================================================================
-# SCRIPT 04: CONSOLIDAÇÃO DE DADOS (MERGE FINAL)
-# Objetivo: Criar a base econométrica (Painel i-m-t) juntando todas as fontes.
+# SCRIPT 04: CONSOLIDAÇÃO DE DADOS - RÉPLICA FIEL DE SARKISYAN (2025)
+# ==============================================================================
+# Cria o painel banco-município-mês para o modelo principal (Estágio 2)
 # ==============================================================================
 
-# --- 1. CARREGAR PACOTES ------------------------------------------------------
 if (!require("pacman")) install.packages("pacman")
-pacman::p_load(dplyr, readr, readxl, writexl, stringr, tidyr, here, lubridate)
+pacman::p_load(dplyr, readr, readxl, writexl, stringr, tidyr, here, lubridate, tidyselect)
 
 # ==============================================================================
-# 2. DEFINIR CAMINHOS E CONSTANTES
+# 1. DEFINIR CAMINHOS E CONSTANTES
 # ==============================================================================
 
-# Inputs (Processados)
-# Note: Agora lemos o ESTBAN_HHI (que tem os shares) e os BETAS
+# Inputs
 caminho_estban_hhi <- here("data", "processed", "ESTBAN_HHI.rds")
 caminho_betas      <- here("data", "processed", "BASE_BETAS_FINAL.rds")
-
-# Inputs (Brutos / Externos) - Ajuste se necessário
 caminho_pix        <- here("data", "raw", "grouped", "BASE_PIX.xlsx")
 caminho_macro      <- here("data", "raw", "grouped", "BASE_MACRO.xlsx")
 caminho_municipios <- here("data", "raw", "grouped", "BASE_MUNICIPIOS.xlsx")
@@ -24,37 +21,51 @@ caminho_municipios <- here("data", "raw", "grouped", "BASE_MUNICIPIOS.xlsx")
 # Output
 caminho_saida      <- here("data", "processed")
 
-# Configurações do Estudo
-CNPJS_GRANDES <- c("00000000", "00360305") # BB e Caixa
-DATA_HHI_FIXO <- "202010"                  # Data de corte exógena
+# ==============================================================================
+# DEFINIÇÃO DE GRANDES BANCOS - FIEL AO SARKISYAN
+# ==============================================================================
+# Sarkisyan (página 12): "I define large banks as banks that had more than 
+# 50 million depositors as of October 2020. The two largest Brazilian banks 
+# by depositor count fall under the definition – Banco do Brasil and Caixa 
+# Econômica Federal."
+
+CNPJS_GRANDES <- c("00000000", "00360305")  # BB e Caixa (CNPJs raiz de 8 dígitos)
+DATA_HHI_FIXO <- "202010"                   # Outubro 2020 (pré-Pix)
 
 # ==============================================================================
-# 3. CARREGAMENTO
+# 2. CARREGAMENTO
 # ==============================================================================
 
+print("=== SCRIPT 04: Consolidação de Dados (Réplica Fiel Sarkisyan) ===")
 print("--- 1. Carregando bases... ---")
 
-# Leitura segura
-if (!file.exists(caminho_estban_hhi)) stop("ESTBAN_HHI.rds não encontrado. Rode o Script 02.")
-if (!file.exists(caminho_betas)) stop("BASE_BETAS_FINAL.rds não encontrado. Rode o Script 03.")
+if (!file.exists(caminho_estban_hhi)) stop("ESTBAN_HHI.rds não encontrado.")
+if (!file.exists(caminho_betas)) stop("BASE_BETAS_FINAL.rds não encontrado.")
 
 base_bancaria <- readRDS(caminho_estban_hhi)
 base_betas    <- readRDS(caminho_betas)
 
-# Dados externos
+# Corte econômico racional: Betas entre -50 e +50 (evita outliers extremos)
+base_betas <- base_betas %>%
+  filter(abs(b_it_prazo) <= 50)
+
 raw_pix        <- read_excel(caminho_pix)
 raw_macro      <- read_excel(caminho_macro)
 raw_municipios <- read_excel(caminho_municipios)
 
 # ==============================================================================
-# 5. PADRONIZAÇÃO PARA JOIN
+# 3. PADRONIZAÇÃO DAS CHAVES
 # ==============================================================================
 
-print("--- 3. Padronizando chaves... ---")
+print("--- 2. Padronizando chaves para merge... ---")
 
-# Principal
+# Principal (ESTBAN)
 df_main <- base_bancaria %>%
   rename(data = DATA_BASE, cod_mun = CODMUN_IBGE, cnpj = CNPJ)
+
+# Betas - padronizar nomes
+base_betas <- base_betas %>%
+  rename(cnpj = CNPJ, data = DATA_BASE)
 
 # Pix
 df_pix <- raw_pix %>%
@@ -85,10 +96,12 @@ df_municipios <- raw_municipios %>%
   )
 
 # ==============================================================================
-# 6. CRIAÇÃO DO HHI FIXO (INSTRUMENTO)
+# 4. CRIAÇÃO DO HHI FIXO (Outubro 2020)
 # ==============================================================================
+# Sarkisyan: "HHIm is HHI of municipality m as of October 2020"
+# Usar HHI pré-tratamento evita endogeneidade
 
-print("--- 4. Criando HHI Fixo (Out/2020)... ---")
+print("--- 3. Criando HHI Fixo (Out/2020 - pré-Pix)... ---")
 
 hhi_fixo <- df_main %>%
   filter(data == DATA_HHI_FIXO) %>% 
@@ -96,11 +109,13 @@ hhi_fixo <- df_main %>%
   rename(hhi_m_fixo = hhi_m) %>%
   filter(!is.na(hhi_m_fixo))
 
+print(paste("Municípios com HHI fixo:", nrow(hhi_fixo)))
+
 # ==============================================================================
-# 7. MERGE FINAL E CRIAÇÃO DE VARIÁVEIS
+# 5. MERGE FINAL E CRIAÇÃO DE VARIÁVEIS
 # ==============================================================================
 
-print("--- 5. Executando Merge e Engenharia de Variáveis... ---")
+print("--- 4. Executando merge e criando variáveis... ---")
 
 base_final <- df_main %>%
   # Joins
@@ -108,17 +123,41 @@ base_final <- df_main %>%
   left_join(df_pix, by = c("cod_mun", "data")) %>%
   left_join(df_macro, by = "data") %>%
   left_join(df_municipios, by = "cod_mun") %>%
-  inner_join(base_betas_limpa, by = c("cnpj", "data")) %>% # Inner join remove quem não tem beta
+  inner_join(base_betas, by = c("cnpj", "data")) %>%
+  
+  # ==================================================================
+  # TRATAR DUPLICAÇÃO DE log_ativos_it (se existir)
+  # ==================================================================
+  {
+    df <- .
+    # Se existirem versões duplicadas, usar a primeira e remover as outras
+    if ("log_ativos_it.x" %in% names(df)) {
+      df <- df %>% 
+        mutate(log_ativos_it = coalesce(log_ativos_it.x, log_ativos_it.y)) %>%
+        select(-log_ativos_it.x, -log_ativos_it.y)
+    }
+    df
+  } %>%
   
   # Criação de Variáveis
   mutate(
-    # Pix (Log)
+    # ==================================================================
+    # VARIÁVEL DE TRATAMENTO: log(Pix)
+    # Sarkisyan usa log do valor transacionado
+    # ==================================================================
     log_pix_mt = log(1 + replace_na(valor_pix_mt, 0)),
     
-    # Dummy Small Bank (Si)
+    # ==================================================================
+    # DUMMY SMALL BANK (Si)
+    # Sarkisyan: Si = 1 para bancos PEQUENOS
+    # Grandes = BB e Caixa (>50 milhões de depositantes)
+    # ==================================================================
     Si = if_else(cnpj %in% CNPJS_GRANDES, 0, 1),
     
-    # Interação (Tratamento)
+    # ==================================================================
+    # INTERAÇÃO: Pix × Small
+    # Este é o coeficiente de interesse principal (δ)
+    # ==================================================================
     pix_x_Si = log_pix_mt * Si,
     
     # Controles (Logs)
@@ -128,13 +167,37 @@ base_final <- df_main %>%
   )
 
 # ==============================================================================
-# 8. EXPORTAÇÃO
+# 6. DIAGNÓSTICO
 # ==============================================================================
 
-print("--- 6. Salvando Base Final... ---")
+print("")
+print("=== DIAGNÓSTICO DA BASE FINAL ===")
+print(paste("Total de observações:", nrow(base_final)))
+print(paste("Bancos únicos:", n_distinct(base_final$cnpj)))
+print(paste("Municípios únicos:", n_distinct(base_final$cod_mun)))
+print(paste("Períodos únicos:", n_distinct(base_final$data)))
+print("")
+print("Distribuição de Si (Dummy Banco Pequeno):")
+print(table(base_final$Si, useNA = "ifany"))
+print("")
+print("Proporção:")
+print(prop.table(table(base_final$Si)))
+
+# Verificar grandes bancos
+print("")
+print("CNPJs classificados como Grandes Bancos:")
+grandes <- base_final %>% filter(Si == 0) %>% distinct(cnpj)
+print(grandes$cnpj)
+
+# ==============================================================================
+# 7. EXPORTAÇÃO
+# ==============================================================================
+
+print("")
+print("--- 5. Salvando base final... ---")
 
 arquivo_final <- file.path(caminho_saida, "BASE_FINAL_MODELO.rds")
 saveRDS(base_final, arquivo_final)
 
-print(paste("Base pronta para modelagem salva em:", arquivo_final))
-print(glimpse(base_final))
+print(paste("Base salva em:", arquivo_final))
+print("=== Script 04 Concluído ===")

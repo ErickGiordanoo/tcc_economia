@@ -64,7 +64,7 @@ Certifique-se de ter o **R** e o **RStudio** instalados.
     git clone [https://github.com/SEU-USUARIO/tcc-pix-econometria.git](https://github.com/SEU-USUARIO/tcc-pix-econometria.git)
     ```
 2.  **Abra o Projeto:**
-    Clique duas vezes no arquivo `TCC_Pix.Rproj` para abrir o RStudio no diretório correto.
+    Clique duas vezes no arquivo `tcc.Rproj` para abrir o RStudio no diretório correto.
 
 3.  **Instale as Dependências:**
     Para configurar o ambiente automaticamente, abra o projeto no RStudio e execute o script de configuração:

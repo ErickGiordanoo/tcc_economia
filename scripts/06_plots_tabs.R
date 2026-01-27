@@ -1,5 +1,5 @@
 # ==============================================================================
-# SCRIPT 05: GERAÇÃO DE TABELAS E GRÁFICOS
+# SCRIPT 06: GERAÇÃO DE TABELAS E GRÁFICOS
 # Objetivo: Produzir os outputs visuais finais para o TCC.
 # ==============================================================================
 
@@ -25,14 +25,14 @@ dir.create(here("outputs", "figures"), recursive = TRUE, showWarnings = FALSE)
 # Carregar Dados
 print("--- Carregando dados e modelo... ---")
 if (!file.exists(path_dados)) stop("Base de dados não encontrada.")
-if (!file.exists(path_modelo)) stop("Modelo não encontrado. Rode o Script 04.")
+if (!file.exists(path_modelo)) stop("Modelo não encontrado. Rode o Script 05.")
 
 base_final <- readRDS(path_dados)
 modelo_fe  <- readRDS(path_modelo)
 
 # Filtro de Período (O mesmo do TCC)
 DATA_INICIO <- "202011"
-DATA_FIM    <- "202507"
+DATA_FIM    <- "202506"
 
 base_analise <- base_final %>%
   filter(data >= DATA_INICIO & data <= DATA_FIM)
